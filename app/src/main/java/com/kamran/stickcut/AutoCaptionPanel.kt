@@ -49,8 +49,8 @@ import java.net.UnknownHostException
 import java.net.URL
 
 // ---------------------------------------------------------------------------
-// Step 89 / 90.1: Auto captions with Groq Whisper (online, optional) and the
-// offline engine check (Whisper C++, no key). Everything is in this one file.
+// Step 89 / 90.1 / 91: Auto captions with Groq Whisper (online, optional),
+// the offline engine check (Whisper C++, no key) and the offline model panel.
 // - Your audio is sent ONLY after you tap "Yes, send" in the question box.
 // - The API key is typed by you and kept on this phone only (never in the code).
 // - The answer has the real word times that the Whisper model gives.
@@ -466,6 +466,7 @@ fun AutoCaptionPanel(audios: List<ImportedAudio>) {
     }
 
     OfflineEngineCheck()
+    OfflineModelPanel()
 
     val shape = RoundedCornerShape(16.dp)
     Column(
