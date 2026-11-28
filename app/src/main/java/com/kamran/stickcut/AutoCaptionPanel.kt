@@ -467,7 +467,9 @@ fun AutoCaptionPanel(audios: List<ImportedAudio>) {
 
     OfflineEngineCheck()
     OfflineModelPanel()
-
+OfflineEngineCheck()
+    OfflineModelPanel()
+    OfflineAsrPanel()
     val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier
