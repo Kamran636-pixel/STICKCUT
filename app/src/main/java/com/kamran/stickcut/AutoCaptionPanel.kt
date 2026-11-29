@@ -469,7 +469,7 @@ fun AutoCaptionPanel(audios: List<ImportedAudio>) {
     StudioAudioPanel()
     SpeechHolePanel()
     CaptionTextEditorPanel()
- 
+
   val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier
