@@ -466,8 +466,8 @@ fun AutoCaptionPanel(audios: List<ImportedAudio>) {
     }
 
         SherpaPanel()
-    StudioAudioPanel()
-    SpeechHolePanel()
+ 
+   SpeechHolePanel()
     CaptionTextEditorPanel()
 
   val shape = RoundedCornerShape(16.dp)
