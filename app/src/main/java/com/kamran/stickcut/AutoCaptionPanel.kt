@@ -466,7 +466,8 @@ fun AutoCaptionPanel(audios: List<ImportedAudio>) {
     }
 
  SherpaPanel()
-  
+ CaptionTextEditorPanel()
+ 
   val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier
