@@ -75,7 +75,7 @@ object CaptionTextEdit {
         }
     }
 
-    private fun commit(newCues: List<CaptionCue>) {
+        fun commit(newCues: List<CaptionCue>) {
         syncBase()
         undoStack.add(ImportedCaptionStore.state.cues)
         if (undoStack.size > MAX_STEPS) undoStack.removeAt(0)
