@@ -59,6 +59,7 @@ import java.net.URL
 // - The model gives the START time of every piece of a word. The END of a word is
 //   derived (start of the next word, at most 1.5 s) and is NOT a measured value.
 // - The license of this Bengali model has NOT been verified yet.
+// Step 97: "Careful mode" uses modified_beam_search instead of greedy_search (test).
 // ---------------------------------------------------------------------------
 
 private const val SMB = 1024L * 1024L
@@ -245,7 +246,13 @@ object SherpaAsr {
     }
 
     // Blocking. Call it away from the main thread.
-    fun run(context: Context, uri: android.net.Uri, onStage: (String) -> Unit): SherpaResult {
+    // careful = true uses modified_beam_search (slower, may miss fewer words; not yet measured).
+    fun run(
+        context: Context,
+        uri: android.net.Uri,
+        careful: Boolean = false,
+        onStage: (String) -> Unit
+    ): SherpaResult {
         val started = System.currentTimeMillis()
         cancelled = false
         progress = 0
@@ -276,7 +283,7 @@ object SherpaAsr {
                 modelType = "zipformer2"
             ),
             enableEndpoint = false,
-            decodingMethod = "greedy_search"
+            decodingMethod = if (careful) "modified_beam_search" else "greedy_search"
         )
         val recognizer = try {
             OnlineRecognizer(config = config)
@@ -410,6 +417,7 @@ fun SherpaPanel() {
     var result by remember { mutableStateOf<SherpaResult?>(null) }
     var askDownload by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
+    var careful by remember { mutableStateOf(false) }
 
     val chosenAudio = audios.getOrNull(audioIndex.coerceIn(0, (audios.size - 1).coerceAtLeast(0)))
 
@@ -470,10 +478,11 @@ fun SherpaPanel() {
             }
             try {
                 val outcome = withContext(Dispatchers.IO) {
-                    SherpaAsr.run(context, audio.uri) { stage = it }
+                    SherpaAsr.run(context, audio.uri, careful) { stage = it }
                 }
                 result = outcome
-                message = "Done in ${outcome.tookMs / 1000} s (audio length ${outcome.audioMs / 1000} s)."
+                message = "Done in ${outcome.tookMs / 1000} s (audio length ${outcome.audioMs / 1000} s, " +
+                    (if (careful) "careful mode" else "fast mode") + ")."
                 isError = false
             } catch (e: AsrException) {
                 message = e.message
@@ -604,6 +613,15 @@ fun SherpaPanel() {
                     Spacer(modifier = Modifier.height(6.dp))
                 }
 
+                if (!working) {
+                    SbChip(
+                        text = if (careful) "Careful mode: ON (slower)" else "Careful mode: OFF (fast)",
+                        selected = careful,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { careful = !careful }
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
                 if (working) {
                     val listening = stage.startsWith("Listening")
                     Text(
