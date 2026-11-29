@@ -24,6 +24,29 @@ jobs:
           echo "whisper.cpp commit:"
           git -C app/src/main/cpp/whisper.cpp rev-parse HEAD
 
+      - name: Get sherpa-onnx (Android libraries and Kotlin API)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=$(gh release view --repo k2-fsa/sherpa-onnx --json tagName --jq .tagName)
+          echo "sherpa-onnx release: $TAG"
+          mkdir -p sherpa_tmp
+          gh release download "$TAG" --repo k2-fsa/sherpa-onnx --pattern '*-android.tar.bz2' --dir sherpa_tmp
+          ls -l sherpa_tmp
+          tar xf sherpa_tmp/*-android.tar.bz2 -C sherpa_tmp
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          find sherpa_tmp -path '*arm64-v8a*' -name '*.so' -exec cp {} app/src/main/jniLibs/arm64-v8a/ \;
+          echo "Native libraries:"
+          ls -l app/src/main/jniLibs/arm64-v8a
+          test -f app/src/main/jniLibs/arm64-v8a/libsherpa-onnx-jni.so
+          test -f app/src/main/jniLibs/arm64-v8a/libonnxruntime.so
+          git clone --depth 1 --branch "$TAG" https://github.com/k2-fsa/sherpa-onnx sherpa_src
+          test -d sherpa_src/sherpa-onnx/kotlin-api
+          mkdir -p app/src/main/java/com/k2fsa/sherpa/onnx
+          cp sherpa_src/sherpa-onnx/kotlin-api/*.kt app/src/main/java/com/k2fsa/sherpa/onnx/
+          echo "Kotlin API files:"
+          ls app/src/main/java/com/k2fsa/sherpa/onnx
+
       - name: Install NDK and CMake
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
