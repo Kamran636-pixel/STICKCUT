@@ -1,5 +1,10 @@
 package com.kamran.stickcut
 
+import android.content.Context
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,9 +16,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,6 +46,7 @@ import kotlin.math.sqrt
 // A speech hole is a SUSPICION (loud-enough audio with no recognised word), not proof.
 // The speech detector here is a simple LOUDNESS detector (not Silero), its limits are
 // not calibrated, and the word lengths used for coverage are rough estimates.
+// Step 98-b: HolePlayer plays a short part of the audio so the user can check a hole.
 // ---------------------------------------------------------------------------
 
 class SpeechHole(val startMs: Long, val endMs: Long) {
@@ -58,6 +66,61 @@ class HoleReport(
     val unresolvedMs: Long get() = holes.sumOf { it.lengthMs }
     val coveragePercent: Int
         get() = if (voicedMs <= 0L) 0 else (((voicedMs - uncoveredMs) * 100L) / voicedMs).toInt()
+}
+
+// Plays a short part of an audio file. Only one sound at a time.
+object HolePlayer {
+    private var player: MediaPlayer? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private var stopper: Runnable? = null
+
+    fun stop() {
+        stopper?.let { handler.removeCallbacks(it) }
+        stopper = null
+        val p = player
+        player = null
+        if (p != null) {
+            try {
+                p.setOnPreparedListener(null)
+                p.setOnSeekCompleteListener(null)
+                p.setOnCompletionListener(null)
+                p.setOnErrorListener(null)
+                p.release()
+            } catch (e: Exception) {
+                // ignore
+            }
+        }
+    }
+
+    // Returns null when the sound started, or a short error text.
+    fun play(context: Context, uri: Uri, fromMs: Long, toMs: Long): String? {
+        stop()
+        return try {
+            val length = (toMs - fromMs).coerceAtLeast(300L)
+            val p = MediaPlayer()
+            player = p
+            p.setDataSource(context, uri)
+            p.setOnErrorListener { _, _, _ ->
+                stop()
+                true
+            }
+            p.setOnCompletionListener { stop() }
+            p.setOnSeekCompleteListener { mp ->
+                mp.start()
+                val r = Runnable { stop() }
+                stopper = r
+                handler.postDelayed(r, length)
+            }
+            p.setOnPreparedListener { mp ->
+                mp.seekTo(fromMs.coerceAtLeast(0L).toInt())
+            }
+            p.prepareAsync()
+            null
+        } catch (e: Exception) {
+            stop()
+            "The audio could not be played: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
 }
 
 object SpeechHoleScan {
@@ -218,6 +281,10 @@ fun SpeechHolePanel() {
     val cues = ImportedCaptionStore.state.cues
     if (cues.isEmpty() || audios.isEmpty()) return
 
+    DisposableEffect(Unit) {
+        onDispose { HolePlayer.stop() }
+    }
+
     var audioIndex by remember { mutableStateOf(0) }
     var level by remember { mutableStateOf(1) } // 0 sensitive, 1 normal, 2 strict
     var working by remember { mutableStateOf(false) }
@@ -231,6 +298,7 @@ fun SpeechHolePanel() {
     val names = listOf("Sensitive", "Normal", "Strict")
 
     fun runScan() {
+        HolePlayer.stop()
         message = null
         isError = false
         report = null
@@ -392,25 +460,59 @@ fun SpeechHolePanel() {
 
             if (r.holes.isNotEmpty()) {
                 Text(
-                    text = "First suspected holes (listen to the audio at these times):",
+                    text = "First suspected holes. Tap ▶ to hear that place (0.5 s before and after):",
                     color = ShSoft,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(top = 8.dp)
                 )
                 r.holes.take(20).forEachIndexed { i, h ->
-                    Text(
-                        text = "${i + 1}. ${shClock(h.startMs)} → ${shClock(h.endMs)}  (${h.lengthMs} ms)",
-                        color = Color.White,
-                        fontSize = 12.sp
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ShChip(
+                            text = "▶",
+                            modifier = Modifier.width(56.dp),
+                            onClick = {
+                                val error = HolePlayer.play(
+                                    context,
+                                    audio.uri,
+                                    h.startMs - 500L,
+                                    h.endMs + 500L
+                                )
+                                if (error != null) {
+                                    message = error
+                                    isError = true
+                                } else {
+                                    message = null
+                                }
+                            }
+                        )
+                        Text(
+                            text = "${i + 1}. ${shClock(h.startMs)} → ${shClock(h.endMs)}  (${h.lengthMs} ms)",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
                 if (r.holes.size > 20) {
                     Text(
                         text = "…and ${r.holes.size - 20} more.",
                         color = ShSoft,
-                        fontSize = 11.sp
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(top = 4.dp)
                     )
                 }
+                Spacer(modifier = Modifier.height(8.dp))
+                ShChip(
+                    text = "■ Stop sound",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { HolePlayer.stop() }
+                )
             }
         }
     }
