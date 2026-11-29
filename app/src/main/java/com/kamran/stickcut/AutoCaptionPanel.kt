@@ -465,9 +465,9 @@ fun AutoCaptionPanel(audios: List<ImportedAudio>) {
         info = "${parsed.cues.size} captions are ready. See the preview above."
     }
 
-        SherpaPanel()
- 
-   SpeechHolePanel()
+    SherpaPanel()
+    SpeechHolePanel()
+    WordRecoveryPanel()
     CaptionTextEditorPanel()
 
   val shape = RoundedCornerShape(16.dp)
