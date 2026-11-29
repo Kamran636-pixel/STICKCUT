@@ -270,7 +270,8 @@ private fun StudioPreview(
         mutableStateOf((firstStart + 300L).coerceAtMost(totalMs))
     }
     var playing by remember { mutableStateOf(true) }
-
+    PreviewAudioSync(positionProvider = { position }, playing = playing && useImported)
+    
     LaunchedEffect(playing, totalMs, loopStart) {
         if (!playing) return@LaunchedEffect
         var last = 0L
