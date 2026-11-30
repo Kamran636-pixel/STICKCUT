@@ -3,6 +3,8 @@ package com.kamran.stickcut
 import android.content.Context
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.SystemClock
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -17,18 +19,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.layout.padding
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 
 // ---------------------------------------------------------------------------
-// Step 101: plays the project's voiceover together with the Caption Studio preview.
-// The preview clock (position) is the master. The audio follows it:
-// - Play / Pause follow the preview.
-// - If the preview jumps (Previous, Next, slider, loop) the audio jumps too.
-// - If the audio drifts more than 300 ms from the clock, it is moved back.
-// Assumption: the preview time is the project time, where the audios follow one
-// another (the same rule that was used when the captions were made).
+// Step 102: the AUDIO is the master clock while it plays.
+// - While playing, if the preview clock differs from the audio by more than 120 ms,
+//   the preview clock is moved to the audio (onCorrect). The audio is NOT moved.
+// - The audio is moved only when the user jumps (slider, Previous, Next, loop) or
+//   scrubs while paused. After a move, nothing is corrected for 0.7 s.
+// Assumption: the preview time is the project time, where the audios follow one another
+// (the same rule that was used when the captions were made).
 // ---------------------------------------------------------------------------
 
 private class PreviewAudioEngine(private val context: Context) {
@@ -39,6 +40,10 @@ private class PreviewAudioEngine(private val context: Context) {
     private var failedIndex = -1
     private var wantPlay = false
     private var wantLocal = 0L
+    private var lastClock = -1L
+    private var lastTickMs = 0L
+    private var lastPlaying = false
+    private var cooldownUntil = 0L
 
     var onError: (String) -> Unit = {}
 
@@ -77,6 +82,7 @@ private class PreviewAudioEngine(private val context: Context) {
                 try {
                     mp.seekTo(wantLocal.toInt())
                     if (wantPlay) mp.start()
+                    cooldownUntil = SystemClock.elapsedRealtime() + 700L
                 } catch (e: Exception) {
                     failedIndex = target
                     onError("The audio could not be started in the preview.")
@@ -90,9 +96,26 @@ private class PreviewAudioEngine(private val context: Context) {
         }
     }
 
-    // Called every moment. positionMs is the preview clock.
-    fun sync(uris: List<Uri>, durations: List<Long>, positionMs: Long, playing: Boolean) {
+    // Called every 120 ms. positionMs is the preview clock.
+    fun sync(
+        uris: List<Uri>,
+        durations: List<Long>,
+        positionMs: Long,
+        playing: Boolean,
+        correct: (Long) -> Unit
+    ) {
+        val nowMs = SystemClock.elapsedRealtime()
+        val expected = when {
+            lastClock < 0L -> positionMs
+            lastPlaying -> lastClock + (nowMs - lastTickMs)
+            else -> lastClock
+        }
+        val userJump = lastClock >= 0L && abs(positionMs - expected) > 500L
+        lastClock = positionMs
+        lastTickMs = nowMs
+        lastPlaying = playing
         wantPlay = playing
+
         var offset = 0L
         var target = -1
         var local = 0L
@@ -107,9 +130,9 @@ private class PreviewAudioEngine(private val context: Context) {
         }
         wantLocal = local
 
-        val p0 = player
         if (target < 0) {
             // The preview is past the end of the audio.
+            val p0 = player
             if (p0 != null && ready) {
                 try {
                     if (p0.isPlaying) p0.pause()
@@ -127,9 +150,23 @@ private class PreviewAudioEngine(private val context: Context) {
         val p = player ?: return
         if (!ready) return
         try {
-            val now = p.currentPosition.toLong()
-            val limit = if (playing) 300L else 150L
-            if (abs(now - local) > limit) p.seekTo(local.toInt())
+            val audioPos = p.currentPosition.toLong()
+            if (userJump) {
+                p.seekTo(local.toInt())
+                cooldownUntil = nowMs + 700L
+            } else if (nowMs >= cooldownUntil) {
+                if (playing) {
+                    if (abs(audioPos - local) > 120L) {
+                        val global = offset + audioPos
+                        correct(global)
+                        lastClock = global
+                        lastTickMs = nowMs
+                    }
+                } else if (abs(audioPos - local) > 150L) {
+                    p.seekTo(local.toInt())
+                    cooldownUntil = nowMs + 400L
+                }
+            }
             if (playing && !p.isPlaying) p.start()
             if (!playing && p.isPlaying) p.pause()
         } catch (e: Exception) {
@@ -139,7 +176,11 @@ private class PreviewAudioEngine(private val context: Context) {
 }
 
 @Composable
-fun PreviewAudioSync(positionProvider: () -> Long, playing: Boolean) {
+fun PreviewAudioSync(
+    positionProvider: () -> Long,
+    onCorrect: (Long) -> Unit,
+    playing: Boolean
+) {
     val context = LocalContext.current
     val audios = ProjectStore.audios
     val engine = remember { PreviewAudioEngine(context) }
@@ -154,11 +195,12 @@ fun PreviewAudioSync(positionProvider: () -> Long, playing: Boolean) {
     val durations = audios.map { it.durationMs }
     val latestPlaying by rememberUpdatedState(playing)
     val latestProvider by rememberUpdatedState(positionProvider)
+    val latestCorrect by rememberUpdatedState(onCorrect)
 
     LaunchedEffect(uris, durations) {
         errorText = null
         while (true) {
-            engine.sync(uris, durations, latestProvider(), latestPlaying)
+            engine.sync(uris, durations, latestProvider(), latestPlaying) { latestCorrect(it) }
             delay(120)
         }
     }
