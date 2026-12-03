@@ -466,7 +466,7 @@ fun AutoCaptionPanel(audios: List<ImportedAudio>) {
     }
 
     SherpaPanel()
-    EngineLabPanel()
+    SherpaVadPanel()
     SpeechHolePanel()
     WordRecoveryPanel()
     CaptionTextEditorPanel()
