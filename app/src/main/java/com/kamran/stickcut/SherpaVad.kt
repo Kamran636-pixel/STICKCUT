@@ -47,12 +47,11 @@ import java.util.Locale
 import kotlin.math.abs
 
 // ---------------------------------------------------------------------------
-// Step 104: the Bengali Sherpa engine (the same model as SherpaBengali.kt) run on
+// Steps 104/105: the Bengali Sherpa engine (the same model as SherpaBengali.kt) run on
 // speech parts found by the Silero speech detector, with extra audio around each part.
 // - Only the Bengali model is used, so Hindi letters cannot appear.
 // - It needs the speech detector file (downloaded by the Step 103 lab code, ~2 MB).
-// - Whether this misses fewer words than the plain run is NOT verified: the result box
-//   shows word counts and the missed-speech check so you can compare.
+// - It can still miss words: the result box shows word counts and the missed-speech check.
 // - Word end times are DERIVED (start of the next word, at most 1.5 s), not measured.
 // - Words that appear in two overlapping parts are removed when they are the same text
 //   within 0.5 s; a rare double word may stay, a rare lost word may happen.
@@ -307,7 +306,7 @@ fun SherpaVadPanel() {
 
     var downloading by remember { mutableStateOf(false) }
     var audioIndex by remember { mutableStateOf(0) }
-    var limitIndex by remember { mutableStateOf(0) }
+    var limitIndex by remember { mutableStateOf(2) }
     var working by remember { mutableStateOf(false) }
     var percent by remember { mutableStateOf(0) }
     var seconds by remember { mutableStateOf(0) }
@@ -436,14 +435,14 @@ fun SherpaVadPanel() {
             .padding(14.dp)
     ) {
         Text(
-            text = "Bengali + speech detector (test)",
+            text = "Bengali auto captions (main, with speech detector)",
             color = Color.White,
             fontSize = 14.sp,
             fontWeight = FontWeight.Bold
         )
         Text(
-            text = "Uses the same Bengali model, but cuts the voiceover into speech parts first and adds extra audio around each part. " +
-                "Only Bengali, so no Hindi letters. Whether it misses fewer words is NOT verified, compare the numbers below.",
+            text = "Cuts the voiceover into speech parts and adds extra audio around each part, then listens with the Bengali model on this phone. " +
+                "Nothing is sent anywhere. It can still miss words, check the numbers below.",
             color = SvSoft,
             fontSize = 12.sp,
             modifier = Modifier.padding(top = 4.dp)
@@ -451,7 +450,7 @@ fun SherpaVadPanel() {
 
         if (!modelOk) {
             Text(
-                text = "⚠ Download the Bengali model in the box above first.",
+                text = "⚠ Download the Bengali model in the box below first.",
                 color = SvWarn,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 8.dp)
@@ -531,7 +530,7 @@ fun SherpaVadPanel() {
                 )
             } else {
                 SvChip(
-                    text = "🧪 Run Bengali + speech detector",
+                    text = "▶ Make captions",
                     selected = true,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { startRun() }
