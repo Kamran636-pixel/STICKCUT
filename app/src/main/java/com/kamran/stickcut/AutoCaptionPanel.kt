@@ -470,6 +470,7 @@ fun AutoCaptionPanel(audios: List<ImportedAudio>) {
     SpeechHolePanel()
     WordRecoveryPanel()
     CaptionTextEditorPanel()
+    WordFixPanel()
 
     val shape = RoundedCornerShape(16.dp)
     Column(
