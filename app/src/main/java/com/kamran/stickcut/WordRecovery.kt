@@ -44,11 +44,12 @@ import java.io.File
 import kotlin.math.abs
 
 // ---------------------------------------------------------------------------
-// Step 100: try to recover words that were missed (suspected speech holes).
+// Step 100 / 109: try to recover words that were missed (suspected speech holes).
 // - For every suspected hole the audio around it is listened to again in 3 ways:
 //   as it is, made louder, and slowed down (1.25x). This is an EXPERIMENT: it may find
 //   nothing, and a found word can be wrong.
 // - Nothing is added automatically. The user listens (play button) and taps Add.
+// - Step 109: after one word is added, other spellings within 0.5 s are marked "Skip".
 // - An added word has an ESTIMATED end time (not measured). Undo is available.
 // ---------------------------------------------------------------------------
 
@@ -471,7 +472,7 @@ fun WordRecoveryPanel() {
             )
         } else {
             WrChip(
-                text = "🛟 Find missed words",
+                text = "Find missed words",
                 selected = true,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = { runRecovery() }
@@ -492,7 +493,8 @@ fun WordRecoveryPanel() {
         if (r != null && r.candidates.isNotEmpty()) {
             Text(
                 text = "Possible missed words. Tap ▶ to hear the place, then Add only if you hear the word. " +
-                    "\"votes\" = in how many of the 3 ways the same word was found (more is a little more trustworthy, not proof).",
+                    "\"votes\" = in how many of the 3 ways the same word was found (more is a little more trustworthy, not proof). " +
+                    "Words listed at almost the same time are different spellings of ONE word: add only the right one.",
                 color = WrSoft,
                 fontSize = 11.sp,
                 modifier = Modifier.padding(top = 8.dp)
@@ -500,6 +502,10 @@ fun WordRecoveryPanel() {
             r.candidates.forEach { c ->
                 val key = "${c.text}@${c.startMs}"
                 val done = key in added
+                val sameSpot = !done && added.any { k ->
+                    val t = k.substringAfterLast('@').toLongOrNull()
+                    t != null && abs(t - c.startMs) < 500L
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -525,13 +531,20 @@ fun WordRecoveryPanel() {
                             color = WrSoft,
                             fontSize = 11.sp
                         )
+                        if (sameSpot) {
+                            Text(
+                                text = "Same place as a word you added",
+                                color = WrWarn,
+                                fontSize = 11.sp
+                            )
+                        }
                     }
                     WrChip(
-                        text = if (done) "Added ✓" else "Add",
-                        selected = !done,
+                        text = if (done) "Added ✓" else if (sameSpot) "Skip" else "Add",
+                        selected = !done && !sameSpot,
                         modifier = Modifier.width(84.dp),
                         onClick = {
-                            if (!done) {
+                            if (!done && !sameSpot) {
                                 val error = insertRecoveredWord(c.text, c.startMs + offset)
                                 if (error == null) {
                                     added = added + key
