@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -47,14 +49,18 @@ import java.util.Locale
 import kotlin.math.abs
 
 // ---------------------------------------------------------------------------
-// Steps 104/105: the Bengali Sherpa engine (the same model as SherpaBengali.kt) run on
+// Steps 104/105/110: the Bengali Sherpa engine (the same model as SherpaBengali.kt) run on
 // speech parts found by the Silero speech detector, with extra audio around each part.
+// Step 110 adds, in ONE tap:
+//   1) automatic search for missed words (only words found in 2 or 3 of the 3 listening
+//      ways are added; one-vote words are not added),
+//   2) optional script matching (spelling and missing words taken from the pasted script),
+//   3) the captions are put in place automatically (the old ones can be restored).
 // - Only the Bengali model is used, so Hindi letters cannot appear.
-// - It needs the speech detector file (downloaded by the Step 103 lab code, ~2 MB).
-// - It can still miss words: the result box shows word counts and the missed-speech check.
-// - Word end times are DERIVED (start of the next word, at most 1.5 s), not measured.
-// - Words that appear in two overlapping parts are removed when they are the same text
-//   within 0.5 s; a rare double word may stay, a rare lost word may happen.
+// - It can still miss or mis-hear words. Added words and script words not heard in the
+//   audio have ESTIMATED times; all word end times are derived, not measured.
+// - If the script is not the text of the audio, the result is wrong; the match percentage
+//   is shown so this can be noticed.
 // - The licence of the Bengali model has NOT been verified.
 // ---------------------------------------------------------------------------
 
@@ -63,7 +69,10 @@ class SherpaVadResult(
     val segmentCount: Int,
     val audioMs: Long,
     val tookMs: Long,
-    val report: HoleReport
+    val report: HoleReport,
+    val autoAdded: Int,
+    val autoNote: String?,
+    val scriptReport: ScriptReport?
 )
 
 object SherpaVadAsr {
@@ -87,6 +96,7 @@ object SherpaVadAsr {
     fun cancel() {
         cancelled = true
         AudioDecoder16k.cancelled = true
+        WordRecovery.cancelled = true
     }
 
     // limitSeconds = 0 means the whole audio. Blocking. Call it away from the main thread.
@@ -94,6 +104,8 @@ object SherpaVadAsr {
         context: Context,
         uri: android.net.Uri,
         limitSeconds: Int,
+        autoRecover: Boolean,
+        script: String,
         onStage: (String) -> Unit
     ): SherpaVadResult {
         val started = System.currentTimeMillis()
@@ -102,6 +114,14 @@ object SherpaVadAsr {
         segments = 0
         if (!SherpaBengaliModel.isInstalled(context)) throw AsrException("The Bengali model is not downloaded yet.")
         if (!EngineLabFiles.vadInstalled(context)) throw AsrException("The speech detector file is not downloaded yet.")
+
+        val scriptWords = if (script.isBlank()) emptyList() else ScriptAlign.parseScript(script)
+        if (script.isNotBlank() && scriptWords.size < 5) {
+            throw AsrException("The script is too short (fewer than 5 words). Paste the whole script or clear it.")
+        }
+        if (scriptWords.isNotEmpty() && limitSeconds > 0) {
+            throw AsrException("With a script, please choose \"Whole audio\" (or clear the script).")
+        }
 
         onStage("Reading and converting the audio…")
         AudioDecoder16k.cancelled = false
@@ -225,21 +245,90 @@ object SherpaVadAsr {
         }
 
         if (words.isEmpty()) throw AsrException("No speech was recognised in this audio.")
+
+        var autoAdded = 0
+        var autoNote: String? = null
+        if (autoRecover) {
+            onStage("Looking for missed words…")
+            try {
+                autoAdded = recoverInto(context, samples, words)
+            } catch (e: AsrException) {
+                if (cancelled || e.message == "Cancelled.") throw e
+                autoNote = e.message
+            } catch (e: Exception) {
+                autoNote = e.message ?: e.javaClass.simpleName
+            }
+        }
+        if (cancelled) throw AsrException("Cancelled.")
+
         val cue = CaptionCue(
             1L,
             words.first().startMs,
             words.last().endMs,
             words.joinToString(" ") { it.text },
-            words
+            ArrayList(words)
         )
         val report = SpeechHoleScan.scan(samples, 0L, 7f, listOf(cue))
+
+        var finalWords: List<CaptionWord> = words
+        var scriptReport: ScriptReport? = null
+        if (scriptWords.isNotEmpty()) {
+            onStage("Matching the script…")
+            val aligned = ScriptAlign.align(words, scriptWords)
+            finalWords = aligned.words
+            scriptReport = aligned.report
+        }
+
         return SherpaVadResult(
-            words = words,
+            words = finalWords,
             segmentCount = segments,
             audioMs = audioMs,
             tookMs = System.currentTimeMillis() - started,
-            report = report
+            report = report,
+            autoAdded = autoAdded,
+            autoNote = autoNote,
+            scriptReport = scriptReport
         )
+    }
+
+    // Looks again around the suspected holes and adds the best word of each spot, but only
+    // when it was found in at least 2 of the 3 listening ways. Returns how many were added.
+    private fun recoverInto(context: Context, samples: FloatArray, words: ArrayList<CaptionWord>): Int {
+        val cue = CaptionCue(
+            1L,
+            words.first().startMs,
+            words.last().endMs,
+            words.joinToString(" ") { it.text },
+            ArrayList(words)
+        )
+        val res = WordRecovery.run(context, samples, 0L, listOf(cue))
+        if (res.candidates.isEmpty()) return 0
+        val sorted = res.candidates.sortedBy { it.startMs }
+        val picked = ArrayList<RecoveryCandidate>()
+        var i = 0
+        while (i < sorted.size) {
+            var best = sorted[i]
+            var j = i + 1
+            while (j < sorted.size && sorted[j].startMs - sorted[i].startMs < 500L) {
+                if (sorted[j].votes > best.votes) best = sorted[j]
+                j += 1
+            }
+            if (best.votes >= 2) picked.add(best)
+            i = j
+        }
+        var added = 0
+        for (c in picked) {
+            val clean = c.text.trim()
+            if (clean.isEmpty() || clean.contains(' ')) continue
+            if (words.any { abs(it.startMs - c.startMs) < 150L && it.text == clean }) continue
+            val next = words.filter { it.startMs > c.startMs }.minByOrNull { it.startMs }
+            val limitMs = next?.startMs ?: (c.startMs + 450L)
+            val end = minOf(c.startMs + 450L, limitMs).coerceAtLeast(c.startMs + 40L)
+            words.add(CaptionWord(clean, c.startMs, end))
+            added += 1
+        }
+        words.sortBy { it.startMs }
+        return added
     }
 }
 
@@ -295,6 +384,17 @@ private fun svClock(ms: Long): String {
 }
 
 @Composable
+private fun svFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = Color.White,
+    unfocusedTextColor = Color.White,
+    cursorColor = Color.White,
+    focusedBorderColor = SvBlue,
+    unfocusedBorderColor = SvBlue.copy(alpha = 0.5f),
+    focusedLabelColor = SvSoft,
+    unfocusedLabelColor = SvSoft
+)
+
+@Composable
 fun SherpaVadPanel() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -307,6 +407,8 @@ fun SherpaVadPanel() {
     var downloading by remember { mutableStateOf(false) }
     var audioIndex by remember { mutableStateOf(0) }
     var limitIndex by remember { mutableStateOf(2) }
+    var autoRecover by remember { mutableStateOf(true) }
+    var scriptText by remember { mutableStateOf(ScriptStore.load(context)) }
     var working by remember { mutableStateOf(false) }
     var percent by remember { mutableStateOf(0) }
     var seconds by remember { mutableStateOf(0) }
@@ -318,6 +420,7 @@ fun SherpaVadPanel() {
     var currentCount by remember { mutableStateOf(0) }
     var backup by remember { mutableStateOf<List<CaptionCue>?>(null) }
 
+    val scriptCount = remember(scriptText) { ScriptAlign.parseScript(scriptText).size }
     val safeIndex = if (audios.isEmpty()) 0 else audioIndex.coerceIn(0, audios.size - 1)
     val chosenAudio = audios.getOrNull(safeIndex)
     val limits = intArrayOf(60, 180, 0)
@@ -347,6 +450,26 @@ fun SherpaVadPanel() {
         }
     }
 
+    // Puts the words in place as the captions. Returns an error text or null.
+    fun applyCaptions(r: SherpaVadResult): String? {
+        val offset = audios.take(safeIndex).sumOf { it.durationMs }
+        val sb = StringBuilder()
+        for (w in r.words) {
+            sb.append(CaptionFileParser.formatTime(w.startMs + offset)).append(' ')
+            sb.append(CaptionFileParser.formatTime(w.endMs + offset)).append(' ')
+            sb.append(w.text).append('\n')
+        }
+        val parsed = CaptionFileParser.parse(sb.toString(), null)
+        if (parsed.cues.isEmpty()) return "The words could not be turned into captions."
+        val before = ImportedCaptionStore.state.cues
+        if (before.isNotEmpty()) backup = before
+        ImportedCaptionStore.load("Bengali auto captions", parsed.cues)
+        ImportedCaptionNotes.format = parsed.format
+        ImportedCaptionNotes.messages = parsed.errors
+        ImportedCaptionMode.useStudio = true
+        return null
+    }
+
     fun startRun() {
         val audio = chosenAudio ?: return
         message = null
@@ -359,6 +482,8 @@ fun SherpaVadPanel() {
         parts = 0
         val limit = limits[limitIndex]
         val offset = audios.take(safeIndex).sumOf { it.durationMs }
+        val script = scriptText
+        val recover = autoRecover
         scope.launch {
             val ticker = launch {
                 while (true) {
@@ -370,7 +495,7 @@ fun SherpaVadPanel() {
             }
             try {
                 val out = withContext(Dispatchers.Default) {
-                    SherpaVadAsr.run(context, audio.uri, limit) { stage = it }
+                    SherpaVadAsr.run(context, audio.uri, limit, recover, script) { stage = it }
                 }
                 currentCount = ImportedCaptionStore.state.cues.sumOf { cue ->
                     if (cue.words.isNotEmpty()) {
@@ -381,9 +506,15 @@ fun SherpaVadPanel() {
                         0
                     }
                 }
+                val error = applyCaptions(out)
                 result = out
-                message = "Done in ${out.tookMs / 1000} s."
-                isError = false
+                if (error == null) {
+                    message = "Done in ${out.tookMs / 1000} s. ${ImportedCaptionStore.state.cues.size} captions are ready (see the preview above)."
+                    isError = false
+                } else {
+                    message = error
+                    isError = true
+                }
             } catch (e: AsrException) {
                 message = e.message
                 isError = true
@@ -400,30 +531,6 @@ fun SherpaVadPanel() {
         }
     }
 
-    fun useAsCaptions(r: SherpaVadResult) {
-        val offset = audios.take(safeIndex).sumOf { it.durationMs }
-        val sb = StringBuilder()
-        for (w in r.words) {
-            sb.append(CaptionFileParser.formatTime(w.startMs + offset)).append(' ')
-            sb.append(CaptionFileParser.formatTime(w.endMs + offset)).append(' ')
-            sb.append(w.text).append('\n')
-        }
-        val parsed = CaptionFileParser.parse(sb.toString(), null)
-        if (parsed.cues.isEmpty()) {
-            message = "The words could not be turned into captions."
-            isError = true
-            return
-        }
-        val before = ImportedCaptionStore.state.cues
-        if (before.isNotEmpty()) backup = before
-        ImportedCaptionStore.load("Bengali + speech detector captions", parsed.cues)
-        ImportedCaptionNotes.format = parsed.format
-        ImportedCaptionNotes.messages = parsed.errors
-        ImportedCaptionMode.useStudio = true
-        message = "${parsed.cues.size} captions are ready. You can restore the previous captions below."
-        isError = false
-    }
-
     val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier
@@ -435,14 +542,14 @@ fun SherpaVadPanel() {
             .padding(14.dp)
     ) {
         Text(
-            text = "Bengali auto captions (main, with speech detector)",
+            text = "Bengali auto captions (one tap)",
             color = Color.White,
             fontSize = 14.sp,
             fontWeight = FontWeight.Bold
         )
         Text(
-            text = "Cuts the voiceover into speech parts and adds extra audio around each part, then listens with the Bengali model on this phone. " +
-                "Nothing is sent anywhere. It can still miss words, check the numbers below.",
+            text = "Listens with the Bengali model on this phone (nothing is sent anywhere), looks for missed words by itself, " +
+                "and, if you paste your script, uses the script's spelling. The captions are put in place automatically. It can still be wrong, so check.",
             color = SvSoft,
             fontSize = 12.sp,
             modifier = Modifier.padding(top = 4.dp)
@@ -514,6 +621,51 @@ fun SherpaVadPanel() {
                     )
                 }
             }
+            SvChip(
+                text = "Auto-add missed words: " + (if (autoRecover) "ON" else "OFF"),
+                selected = autoRecover,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                onClick = { autoRecover = !autoRecover }
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = scriptText,
+                onValueChange = {
+                    scriptText = it
+                    ScriptStore.save(context, it)
+                },
+                label = { Text("Your script (optional, paste it here)") },
+                minLines = 3,
+                maxLines = 6,
+                colors = svFieldColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                text = if (scriptText.isBlank()) {
+                    "No script: the captions use what the engine heard."
+                } else {
+                    "Script: $scriptCount words found. The captions will use the script's spelling (needs \"Whole audio\"). Time stamps in the script are ignored."
+                },
+                color = SvSoft,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            if (scriptText.isNotBlank()) {
+                SvChip(
+                    text = "Clear the script",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    onClick = {
+                        scriptText = ""
+                        ScriptStore.save(context, "")
+                    }
+                )
+            }
+
             Spacer(modifier = Modifier.height(8.dp))
             if (working) {
                 val listening = stage.startsWith("Listening")
@@ -554,51 +706,60 @@ fun SherpaVadPanel() {
             Text(text = "Result", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             val speed = if (r.audioMs > 0L) r.tookMs.toDouble() / r.audioMs.toDouble() else 0.0
             Text(
-                text = "Audio tested: ${svClock(r.audioMs)}. Time taken: ${r.tookMs / 1000} s " +
+                text = "Audio: ${svClock(r.audioMs)}. Time taken: ${r.tookMs / 1000} s " +
                     "(${String.format(Locale.US, "%.2f", speed)} s per second of audio).",
                 color = SvSoft,
                 fontSize = 12.sp
             )
             Text(
-                text = "Words: ${r.words.size} (speech parts: ${r.segmentCount}). Current captions have $currentCount words in the same time range.",
+                text = "Words in the captions: ${r.words.size} (speech parts: ${r.segmentCount}). " +
+                    "Captions before this run had $currentCount words in the same time range.",
                 color = Color.White,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "Missed-speech check (same method as Step 98): coverage ${r.report.coveragePercent}%, " +
+                text = "Missed words added by itself: ${r.autoAdded} (only words found in 2 or 3 of the 3 listening ways).",
+                color = SvSoft,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+            val note = r.autoNote
+            if (note != null) {
+                Text(
+                    text = "⚠ The search for missed words had a problem: $note",
+                    color = SvWarn,
+                    fontSize = 11.sp
+                )
+            }
+            val sr = r.scriptReport
+            if (sr != null) {
+                Text(
+                    text = "Script: ${sr.scriptWords} words. Matched with the voice: ${sr.matched} (${sr.matchedPercent}%). " +
+                        "Placed by estimate: ${sr.estimated}. Heard words that are not in the script (left out): ${sr.droppedRecognised}.",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+                if (sr.matchedPercent < 70) {
+                    Text(
+                        text = "⚠ Less than 70% matched. This may not be the script of this audio, or the voice differs a lot from it. Check the captions carefully.",
+                        color = SvWarn,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+            Text(
+                text = "Missed-speech check (heard words, before the script): coverage ${r.report.coveragePercent}%, " +
                     "${r.report.holes.size} suspected holes, together ${svClock(r.report.unresolvedMs)}. Rough estimate, not accuracy.",
                 color = SvSoft,
                 fontSize = 11.sp,
                 modifier = Modifier.padding(top = 2.dp)
             )
             Text(
-                text = "Word end times are derived, not measured.",
+                text = "Times of added words and of script words that were not heard are estimated. Word end times are derived, not measured.",
                 color = SvWarn,
                 fontSize = 11.sp
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SvChip(
-                    text = "Use as captions",
-                    selected = true,
-                    modifier = Modifier.weight(1f),
-                    onClick = { useAsCaptions(r) }
-                )
-                SvChip(
-                    text = "Discard",
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        result = null
-                        message = null
-                    }
-                )
-            }
-            Text(
-                text = "\"Use as captions\" replaces your current captions (kept for the Restore button).",
-                color = SvSoft,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(top = 6.dp)
             )
         }
 
